@@ -162,6 +162,8 @@ def advance_spawn(path, receipt, profile):
                   thread_id=receipt['thread_id'])
     def request(method, params):
         return native_request(runtime.app_server, runtime.codex, method, params, runtime.timeout)
+    # The label describes this evaluation, including when a later step raises.
+    receipt.pop('startup_preflight_check', None)
     try:
         if receipt.get('uncertain_effect') in ('tmux/new-window','tmux/respawn-pane'):
             snapshot = observe(endpoint=runtime.app_server, socket_path=runtime.tmux_socket, timeout=runtime.timeout)
@@ -248,18 +250,33 @@ def advance_spawn(path, receipt, profile):
             snapshot = observe(endpoint=runtime.app_server, socket_path=runtime.tmux_socket, timeout=runtime.timeout)
             rows = [r for r in snapshot['sessions'] if r['thread_id'] == receipt['thread_id']]
             attachments = [p for r in rows for p in r['attachments']]
-            if (not snapshot['complete'] or len(rows) != 1 or len(attachments) != 1
-                    or attachments[0]['pane_id'] != receipt['pane_id']
-                    or rows[0]['cwd'] != str(Path(runtime.cwd).resolve())
-                    or rows[0]['runtime_state'] != 'idle'
-                    or rows[0]['can_accept_direct_input'] is not True
-                    or rows[0]['active_flags'] or not revalidate_attachment(attachments[0])):
-                receipt['reason'] = 'exact_idle_owned_client_not_ready'
+            # Record only the first failed check, never the source records or pane contents.
+            check = None
+            if not snapshot['complete']:
+                check = 'complete_metadata'
+            elif len(rows) != 1:
+                check = 'unique_thread'
+            elif len(attachments) != 1:
+                check = 'unique_attachment'
+            elif attachments[0]['pane_id'] != receipt['pane_id']:
+                check = 'expected_pane'
+            elif rows[0]['cwd'] != str(Path(runtime.cwd).resolve()):
+                check = 'expected_cwd'
+            elif rows[0]['runtime_state'] != 'idle':
+                check = 'native_idle'
+            elif rows[0]['can_accept_direct_input'] is not True:
+                check = 'direct_input'
+            elif rows[0]['active_flags']:
+                check = 'no_active_flags'
+            elif not revalidate_attachment(attachments[0]):
+                check = 'retained_process_generation'
+            if check is not None:
+                receipt.update(reason='exact_idle_owned_client_not_ready', startup_preflight_check=check)
                 save(path, receipt)
                 return
             panes = tmux_command(runtime, 'list-panes', '-t', receipt['window_id'], '-F', '#{pane_id}')
             if panes.splitlines() != [receipt['pane_id']]:
-                receipt['reason'] = 'split_or_changed_tab'
+                receipt.update(reason='split_or_changed_tab', startup_preflight_check='single_pane')
                 save(path, receipt)
                 return
             # Native idle does not expose the local composer's draft. Require
@@ -280,7 +297,7 @@ def advance_spawn(path, receipt, profile):
             except ValueError:
                 empty = False
             if not empty:
-                receipt['reason'] = 'local_composer_not_proven_empty'
+                receipt.update(reason='local_composer_not_proven_empty', startup_preflight_check='empty_composer')
                 save(path, receipt)
                 return
             receipt.update(state='ready', attachment=attachments[0],
