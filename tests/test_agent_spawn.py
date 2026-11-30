@@ -223,7 +223,7 @@ class AgentSpawnTests(unittest.TestCase):
         self.spawn_scenario(interrupted_admission=True)
 
     def test_active_unknown_or_split_recipient_is_held_without_task_admission(self):
-        for guard in ('active', 'unknown', 'split'):
+        for guard in ('active', 'unknown', 'split', 'detached', 'direct_input'):
             with self.subTest(guard=guard):
                 self.spawn_scenario(recipient_guard=guard)
 
@@ -245,7 +245,7 @@ class AgentSpawnTests(unittest.TestCase):
                     continue
                 method, params = request['method'], request.get('params', {})
                 thread = dict(id=thread_id, name=state['name'], cwd=tmp, status={'type': recipient_guard if recipient_guard in ('active', 'unknown') else 'idle'},
-                              canAcceptDirectInput=True, turns=state['turns'])
+                              canAcceptDirectInput=recipient_guard != 'direct_input', turns=state['turns'])
                 if budget:thread['path']=str(rollout)
                 if method == 'thread/start':
                     starts.append(params)
@@ -355,7 +355,8 @@ class AgentSpawnTests(unittest.TestCase):
                     output = '23,2' if composer == 'draft' else '2,2'
                 elif 'list-panes' in argv:
                     output = (('%157\n%158' if recipient_guard == 'split' else '%157') if '-a' not in argv else '\t'.join([
-                        '$1', 'fixture', '@157', '1', 'worker', '%157', '0', state['name'], tmp, tty, '']))
+                        '$1', 'fixture', '@157', '1', 'worker', '%157', '0',
+                        'other-thread' if recipient_guard == 'detached' else state['name'], tmp, tty, '']))
                 else:
                     output = ''
                 return subprocess.CompletedProcess(argv, 0, output, '')
@@ -394,12 +395,23 @@ class AgentSpawnTests(unittest.TestCase):
                                 self.assertEqual(tasks, [])
                                 self.assertEqual(len(starts), 1)
                                 self.assertEqual(len(windows), 1)
-                                self.assertEqual(json.loads(pending.getvalue())['reason'],
+                                receipt = json.loads(pending.getvalue())
+                                self.assertEqual(receipt['reason'],
                                     'split_or_changed_tab' if recipient_guard == 'split' else 'exact_idle_owned_client_not_ready')
+                                expected_check = {
+                                    'active': 'native_idle', 'unknown': 'native_idle', 'split': 'single_pane',
+                                    'detached': 'unique_attachment', 'direct_input': 'direct_input',
+                                }[recipient_guard]
+                                saved = next((root / 'lifecycle').glob('*.json')).read_text()
+                                self.assertEqual(receipt['startup_preflight_check'], expected_check)
+                                self.assertEqual(json.loads(saved)['startup_preflight_check'], expected_check)
                                 return
                             if composer == 'draft':
                                 self.assertEqual(tasks, [], 'native idle must not overwrite a local draft')
-                                self.assertEqual(json.loads(pending.getvalue())['reason'], 'local_composer_not_proven_empty')
+                                receipt = json.loads(pending.getvalue())
+                                self.assertEqual(receipt['reason'], 'local_composer_not_proven_empty')
+                                self.assertEqual(receipt['startup_preflight_check'], 'empty_composer')
+                                self.assertNotIn('UNSUBMITTED_DRAFT_157', pending.getvalue())
                                 return
                             if normalized_input:
                                 self.assertEqual(json.loads(pending.getvalue())['state'], 'awaiting_preflight')
