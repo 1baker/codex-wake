@@ -227,6 +227,9 @@ class AgentSpawnTests(unittest.TestCase):
             with self.subTest(guard=guard):
                 self.spawn_scenario(recipient_guard=guard)
 
+    def test_preflight_retry_drops_stale_check_when_tmux_read_fails(self):
+        self.spawn_scenario(recipient_guard='retry_tmux_failure')
+
     def test_shared_profile_resource_checks_do_not_override_spawn_launch(self):
         self.spawn_scenario(resource_profile=True)
 
@@ -246,6 +249,8 @@ class AgentSpawnTests(unittest.TestCase):
                 method, params = request['method'], request.get('params', {})
                 thread = dict(id=thread_id, name=state['name'], cwd=tmp, status={'type': recipient_guard if recipient_guard in ('active', 'unknown') else 'idle'},
                               canAcceptDirectInput=recipient_guard != 'direct_input', turns=state['turns'])
+                if recipient_guard == 'retry_tmux_failure' and not state.get('retrying'):
+                    thread['status'] = {'type': 'active'}
                 if budget:thread['path']=str(rollout)
                 if method == 'thread/start':
                     starts.append(params)
@@ -354,6 +359,8 @@ class AgentSpawnTests(unittest.TestCase):
                 elif 'display-message' in argv:
                     output = '23,2' if composer == 'draft' else '2,2'
                 elif 'list-panes' in argv:
+                    if '-a' not in argv and recipient_guard == 'retry_tmux_failure' and state.get('retrying'):
+                        raise WakeError('fixture pane read failed')
                     output = (('%157\n%158' if recipient_guard == 'split' else '%157') if '-a' not in argv else '\t'.join([
                         '$1', 'fixture', '@157', '1', 'worker', '%157', '0',
                         'other-thread' if recipient_guard == 'detached' else state['name'], tmp, tty, '']))
@@ -401,10 +408,22 @@ class AgentSpawnTests(unittest.TestCase):
                                 expected_check = {
                                     'active': 'native_idle', 'unknown': 'native_idle', 'split': 'single_pane',
                                     'detached': 'unique_attachment', 'direct_input': 'direct_input',
+                                    'retry_tmux_failure': 'native_idle',
                                 }[recipient_guard]
                                 saved = next((root / 'lifecycle').glob('*.json')).read_text()
                                 self.assertEqual(receipt['startup_preflight_check'], expected_check)
                                 self.assertEqual(json.loads(saved)['startup_preflight_check'], expected_check)
+                                if recipient_guard == 'retry_tmux_failure':
+                                    state['retrying'] = True
+                                    retry = StringIO()
+                                    with redirect_stdout(retry):
+                                        self.assertEqual(run(argv), 5)
+                                    current = json.loads(retry.getvalue())
+                                    self.assertEqual((current['state'], current['reason']), ('blocked', 'WakeError'))
+                                    self.assertNotIn('startup_preflight_check', current)
+                                    self.assertNotIn('startup_preflight_check', json.loads(
+                                        next((root / 'lifecycle').glob('*.json')).read_text()))
+                                    self.assertEqual((len(starts), len(windows), len(tasks)), (1, 1, 0))
                                 return
                             if composer == 'draft':
                                 self.assertEqual(tasks, [], 'native idle must not overwrite a local draft')

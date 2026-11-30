@@ -162,6 +162,8 @@ def advance_spawn(path, receipt, profile):
                   thread_id=receipt['thread_id'])
     def request(method, params):
         return native_request(runtime.app_server, runtime.codex, method, params, runtime.timeout)
+    # The label describes this evaluation, including when a later step raises.
+    receipt.pop('startup_preflight_check', None)
     try:
         if receipt.get('uncertain_effect') in ('tmux/new-window','tmux/respawn-pane'):
             snapshot = observe(endpoint=runtime.app_server, socket_path=runtime.tmux_socket, timeout=runtime.timeout)
@@ -298,7 +300,6 @@ def advance_spawn(path, receipt, profile):
                 receipt.update(reason='local_composer_not_proven_empty', startup_preflight_check='empty_composer')
                 save(path, receipt)
                 return
-            receipt.pop('startup_preflight_check', None)
             receipt.update(state='ready', attachment=attachments[0],
                            submission_id=receipt.get('submission_id') or str(uuid4()))
             save(path, receipt)
