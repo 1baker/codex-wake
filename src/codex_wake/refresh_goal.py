@@ -3,9 +3,9 @@ from .agent_lifecycle import save
 
 
 def empty_composer_line(line):
-    """Ignore background paint only; retain the exact dim placeholder proof."""
+    """Ignore background paint and default foreground; retain the exact dim placeholder proof."""
     import re
-    line = re.sub(r'\x1b\[(?:4[0-7]|10[0-7]|49|48;(?:5;[0-9]{1,3}|2;[0-9]{1,3};[0-9]{1,3};[0-9]{1,3}))m', '', line)
+    line = re.sub(r'\x1b\[(?:4[0-7]|10[0-7]|49|39|48;(?:5;[0-9]{1,3}|2;[0-9]{1,3};[0-9]{1,3};[0-9]{1,3}))m', '', line)
     return line == '\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m'
 
 

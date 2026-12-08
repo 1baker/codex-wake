@@ -9,6 +9,21 @@ from codex_wake.refresh_goal import pause, restore, settle_ui
 
 
 class RefreshGoalTests(unittest.TestCase):
+    def test_codex_0174_default_foreground_placeholder_is_empty(self):
+        from codex_wake.refresh_goal import empty_composer_line
+
+        line = '\x1b[1m\x1b[39m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m'
+        self.assertTrue(empty_composer_line(line))
+
+    def test_codex_0174_draft_and_other_foreground_are_rejected(self):
+        from codex_wake.refresh_goal import empty_composer_line
+
+        draft = '\x1b[1m\x1b[39m›\x1b[0m hello'
+        colored = '\x1b[1m\x1b[31m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m'
+        for line in (draft, colored):
+            with self.subTest(line=line):
+                self.assertFalse(empty_composer_line(line))
+
     def test_themed_placeholder_is_empty_but_typed_text_and_other_controls_hold(self):
         from codex_wake.refresh_goal import empty_composer_line
         plain='\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m'
