@@ -44,6 +44,7 @@ def add_sessions_parser(subparsers):
     spawn.add_argument('--task', required=True)
     spawn.add_argument('--expires-at', required=True)
     spawn.add_argument('--caller-thread-id')
+    spawn.add_argument('--helper-id', help='reserved helper ID for a bound launch profile')
     spawn.add_argument('--objective-ref', help='operator-selected objective registry key; agents inherit their own caller objective')
     spawn.add_argument('--json', dest='as_json', action='store_true')
     refresh_watch = commands.add_parser('refresh-watch', help='independently monitor approved shared MCP refresh intents')

@@ -1,5 +1,5 @@
 """Public lifecycle behavior; fixture profiles never grant live authority."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 import json
@@ -14,8 +14,128 @@ from unittest.mock import patch
 
 from websockets.sync.server import unix_serve
 
-from codex_wake.cli import run
+from codex_wake.cli import main, run
 from codex_wake.records import WakeError
+
+
+class HelperConfigSpawnTests(unittest.TestCase):
+    override_key = 'mcp_servers.codex-ops.env.CODEX_OPS_HELPER_ID'
+    helper_id = '0123456789ab'
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.endpoint = self.root / 'native.sock'
+        self.profiles = self.root / 'profiles.json'
+        self.profile = dict(cwd=str(self.root), app_server=f'unix://{self.endpoint}',
+                            codex_path='/bin/true', tmux_session='fixture', timeout=1)
+        self.requests = []
+        self.disconnect = False
+        server = self.enterContext(unix_serve(self.handle_request, str(self.endpoint)))
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+
+        def stop_server():
+            server.shutdown()
+            worker.join(timeout=2)
+
+        self.addCleanup(stop_server)
+        self.tmux = self.enterContext(patch('subprocess.run'))
+        self.enterContext(patch('codex_wake.native_clock.snapshot',
+                                return_value={'utc': {'lower': 1000, 'upper': 1001}}))
+
+    def handle_request(self, ws):
+        for raw in ws:
+            request = json.loads(raw)
+            self.requests.append(request)
+            if request['method'] == 'thread/start':
+                if self.disconnect:
+                    ws.close()
+                else:
+                    ws.send(json.dumps({'id': request['id'], 'error': {
+                        'code': -32603, 'message': 'fixture rejection'}}))
+                return
+            if 'id' in request:
+                ws.send(json.dumps({'id': request['id'], 'result': {}}))
+
+    def spawn(self, *extra_args, entrypoint=run):
+        self.profiles.write_text(json.dumps({'version': 1, 'profiles': {'worker': self.profile}}))
+        output = StringIO()
+        with redirect_stdout(output):
+            code = entrypoint(['--wake-root', str(self.root), 'sessions', 'spawn', '--profiles',
+                               str(self.profiles), '--profile', 'worker', '--intent', 'helper-wire',
+                               '--name', 'worker', '--task', 'Fixture only.',
+                               '--expires-at', '2030-01-01T00:00:00Z', '--json', *extra_args])
+        return code, json.loads(output.getvalue() or 'null')
+
+    def test_legacy_request_matches_base_fixture_and_keeps_rejection(self):
+        code, receipt = self.spawn()
+        self.assertEqual(code, 5)
+        [request] = [r for r in self.requests if r['method'] == 'thread/start']
+        del request['id']
+        baseline = Path(__file__).with_name('fixtures') / 'spawn-thread-start-e486339.json'
+        expected = json.loads(baseline.read_text())
+        expected['params']['cwd'] = str(self.root.resolve())
+        self.assertEqual(request, expected)
+        self.assertEqual(receipt['state'], 'uncertain')
+        self.assertEqual(receipt['uncertain_effect'], 'thread/start')
+        self.assertEqual(receipt['native_start_error'],
+                         'WakeError: native lifecycle request rejected: thread/start')
+        self.assertNotIn('reason', receipt)
+
+    def test_bound_spawn_sends_rendered_thread_start_override(self):
+        self.profile['helper_config_overrides'] = {self.override_key: '{helper_id}'}
+        self.spawn('--helper-id', self.helper_id)
+        [request] = [r for r in self.requests if r['method'] == 'thread/start']
+        self.assertEqual(request['params'], {
+            'cwd': str(self.root.resolve()), 'ephemeral': False,
+            'config': {self.override_key: self.helper_id},
+        })
+
+    def test_bound_thread_start_rejection_has_helper_failure_reason(self):
+        self.profile['helper_config_overrides'] = {self.override_key: '{helper_id}'}
+        for _ in range(2):
+            code, receipt = self.spawn('--helper-id', self.helper_id)
+            self.assertEqual(code, 5)
+            self.assertEqual(receipt['reason'], 'helper_config_override_failed')
+            self.assertIsNone(receipt['thread_id'])
+        self.assertEqual([r['method'] for r in self.requests].count('thread/start'), 1)
+
+    def test_bound_transport_loss_keeps_uncertainty_and_intent_binding(self):
+        self.profile['helper_config_overrides'] = {self.override_key: '{helper_id}'}
+        self.disconnect = True
+        code, receipt = self.spawn('--helper-id', self.helper_id)
+        self.assertEqual(code, 5)
+        self.assertEqual(receipt['state'], 'uncertain')
+        self.assertEqual(receipt['uncertain_effect'], 'thread/start')
+        self.assertNotIn('reason', receipt)
+        with self.assertRaisesRegex(WakeError, 'intent key already binds'):
+            self.spawn('--helper-id', 'fedcba987654')
+        self.assertEqual([r['method'] for r in self.requests].count('thread/start'), 1)
+
+    def test_invalid_helper_binding_fails_before_any_spawn_effect(self):
+        templates = {self.override_key: '{helper_id}'}
+        cases = (
+            ('flag without profile field', {}, ['--helper-id', self.helper_id]),
+            ('profile field without flag', {'helper_config_overrides': templates}, []),
+            ('malformed id', {'helper_config_overrides': templates}, ['--helper-id', 'ABC']),
+            ('null profile field', {'helper_config_overrides': None}, ['--helper-id', self.helper_id]),
+            ('unsupported template variable',
+             {'helper_config_overrides': {self.override_key: '{unknown}'}},
+             ['--helper-id', self.helper_id]),
+        )
+        for label, profile_fields, args in cases:
+            with self.subTest(label=label):
+                self.profile.pop('helper_config_overrides', None)
+                self.profile.update(profile_fields)
+                errors = StringIO()
+                with redirect_stderr(errors):
+                    self.assertEqual(self.spawn(*args, entrypoint=main), (2, None))
+                self.assertEqual(errors.getvalue().strip(), 'codex-wake: helper_config_override_failed')
+        self.assertEqual(self.requests, [])
+        self.tmux.assert_not_called()
+        self.assertFalse((self.root / 'lifecycle').exists())
 
 
 class AgentSpawnTests(unittest.TestCase):

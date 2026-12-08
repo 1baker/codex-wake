@@ -11,7 +11,11 @@ from . import __version__
 from .records import WakeError
 
 
-def native_request(endpoint, codex, method, params, timeout):
+class NativeRequestRejected(WakeError):
+    """The peer returned a JSON-RPC error for the requested operation."""
+
+
+def native_request(endpoint, codex, method, params, timeout, *, distinguish_rejection=False):
     from .shared_app_server import locate_shared_endpoint
     from websockets.sync.client import unix_connect
     deadline = time.monotonic() + timeout
@@ -45,7 +49,8 @@ def native_request(endpoint, codex, method, params, timeout):
                 if result.get('id') != identifier:
                     continue
                 if 'error' in result:
-                    raise WakeError('native lifecycle request rejected: ' + name)
+                    error_type = NativeRequestRejected if distinguish_rejection and identifier == 2 else WakeError
+                    raise error_type('native lifecycle request rejected: ' + name)
                 return result['result']
         request(1, 'initialize', {'clientInfo': {'name': 'codex_wake_lifecycle', 'version': __version__},
                                   'capabilities': {'experimentalApi': True}})

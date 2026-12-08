@@ -5,6 +5,7 @@ import json
 import fcntl
 import hashlib
 import os
+import re
 import shlex
 import stat
 from uuid import uuid4
@@ -15,6 +16,26 @@ from .records import WakeError, parse_timestamp
 
 
 from .wake_control import guard_command
+
+
+def render_helper_overrides(profile, helper_id):
+    if helper_id is None and 'helper_config_overrides' not in profile:
+        return None
+    templates = profile.get('helper_config_overrides')
+    if (helper_id is None or re.fullmatch(r'[0-9a-f]{12}', helper_id) is None
+            or not isinstance(templates, dict) or not templates):
+        raise WakeError('helper_config_override_failed')
+
+    rendered = {}
+    for key, template in templates.items():
+        if ('.' not in key or any(not part for part in key.split('.'))
+                or not isinstance(template, str) or '\x00' in key or '\x00' in template):
+            raise WakeError('helper_config_override_failed')
+        value = template.replace('{helper_id}', helper_id)
+        if '{' in value or '}' in value:
+            raise WakeError('helper_config_override_failed')
+        rendered[key] = value
+    return rendered
 
 
 @guard_command
@@ -30,9 +51,11 @@ def spawn_command(args, root):
         grants = config.get('callers', {}).get(args.caller_thread_id, [])
         if not isinstance(grants, list) or args.profile not in grants:
             raise WakeError('host caller grant does not authorize this launch profile')
+    helper_config = render_helper_overrides(profile, getattr(args, 'helper_id', None))
     required = {'cwd', 'app_server', 'codex_path', 'tmux_session', 'timeout'}
     strings = (required - {'timeout'}) | (set(profile) & {'tmux_socket', 'codex_home'})
-    if (not required <= set(profile) or set(profile) - required - {'tmux_socket', 'codex_home', 'resources', 'strict_execution'}
+    optional = {'tmux_socket', 'codex_home', 'resources', 'strict_execution', 'helper_config_overrides'}
+    if (not required <= set(profile) or set(profile) - required - optional
             or ('resources' in profile and not isinstance(profile['resources'], dict))
             or any(not isinstance(profile.get(k), str) or not profile[k]
                    or '\x00' in profile[k] for k in strings)
@@ -49,6 +72,8 @@ def spawn_command(args, root):
     expiry = parse_timestamp(args.expires_at).timestamp()
     intent = dict(operation='spawn', profile=args.profile, launch=profile, name=args.name,
                   task=args.task, expires_at=args.expires_at, source_thread_id=args.caller_thread_id)
+    if helper_config is not None:
+        intent['helper_config'] = helper_config
     from .lifecycle_budget import operation_binding
     binding=operation_binding(config,args)
     if 'strict_execution' in profile and not binding:
@@ -127,21 +152,28 @@ def spawn_command(args, root):
             else:
                 from .app_server import resolve_codex_cmd
                 from .session_lifecycle import tmux_command
-                from .native_protocol import native_request
+                from .native_protocol import NativeRequestRejected, native_request
                 runtime = SimpleNamespace(**(dict(tmux_socket=None) | profile),
                                           codex=resolve_codex_cmd(profile['codex_path'], required=True))
                 tmux_command(runtime, 'has-session', '-t', runtime.tmux_session)
                 receipt.update(state='starting', uncertain_effect='thread/start')
                 save(path, receipt)
+                params = {'cwd': str(Path(runtime.cwd).resolve()), 'ephemeral': False}
+                request_options = {}
+                if helper_config is not None:
+                    params['config'] = helper_config
+                    request_options['distinguish_rejection'] = True
                 try:
                     response = native_request(runtime.app_server, runtime.codex, 'thread/start',
-                        {'cwd': str(Path(runtime.cwd).resolve()), 'ephemeral': False}, runtime.timeout)
+                                              params, runtime.timeout, **request_options)
                     receipt.update(thread_id=response['thread']['id'], state='awaiting_preflight')
                     receipt.pop('uncertain_effect', None)
                 except Exception as exc:
-                    # The peer may have created the thread before its connection failed.
+                    # Preserve the existing no-replay receipt for failed thread starts.
                     receipt.update(state='uncertain', uncertain_effect='thread/start',
                         native_start_error=type(exc).__name__+': '+str(exc)[:240])
+                    if isinstance(exc, NativeRequestRejected):
+                        receipt['reason'] = 'helper_config_override_failed'
                 save(path, receipt)
         if receipt['thread_id'] is not None and receipt['state']!='completed':
             advance_spawn(path, receipt, profile)
