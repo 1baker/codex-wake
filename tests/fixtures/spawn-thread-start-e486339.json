@@ -1,0 +1,7 @@
+{
+  "method": "thread/start",
+  "params": {
+    "cwd": "<fixture-cwd>",
+    "ephemeral": false
+  }
+}
