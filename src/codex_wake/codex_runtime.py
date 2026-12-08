@@ -176,22 +176,30 @@ class CodexRuntimeAdapter:
                 break
         else:
             raise WakeError("native queue observation exceeded its page bound")
-        thread = request("thread/read", dict(threadId=recipient.session_id, includeTurns=True))["thread"]
-        if thread["id"] != recipient.session_id:
-            raise WakeError("native evidence returned a different thread")
-        for turn in thread["turns"]:
-            for item in turn["items"]:
-                if item.get("type") == "userMessage" and exact(item.get("content")):
-                    identity = item.get("clientId") or item["id"]
-                    previous = evidence.get(identity, {})
-                    if previous.get("source") == "native_turn" and (
-                            previous["turn_id"] != turn["id"] or previous["user_message_id"] != item["id"]):
-                        return RuntimeReconciliation(None, "multiple_native_submissions")
-                    evidence[identity] = dict(
-                        previous, source="native_turn", turn_id=turn["id"],
-                        user_message_id=item["id"], client_message_id=identity,
-                        execution="turn_" + turn["status"],
-                    )
+        for observation in range(2):
+            thread = request("thread/read", dict(threadId=recipient.session_id, includeTurns=True))["thread"]
+            if thread["id"] != recipient.session_id:
+                raise WakeError("native evidence returned a different thread")
+            for turn in thread["turns"]:
+                for item in turn["items"]:
+                    if item.get("type") == "userMessage" and exact(item.get("content")):
+                        identity = item.get("clientId") or item["id"]
+                        previous = evidence.get(identity, {})
+                        if previous.get("source") == "native_turn" and (
+                                previous["turn_id"] != turn["id"] or previous["user_message_id"] != item["id"]):
+                            return RuntimeReconciliation(None, "multiple_native_submissions")
+                        evidence[identity] = dict(
+                            previous, source="native_turn", turn_id=turn["id"],
+                            user_message_id=item["id"], client_message_id=identity,
+                            execution="turn_" + turn["status"],
+                        )
+            if evidence or observation == 1:
+                break
+            # An idle client can drain the queue before its turn is visible.
+            delay = 0.25
+            if deadline - self._clock() <= delay:
+                break
+            time.sleep(delay)
         if len(evidence) != 1:
             return RuntimeReconciliation(
                 None, "no_exact_native_evidence" if not evidence else "multiple_native_submissions",
