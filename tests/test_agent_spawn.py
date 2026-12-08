@@ -212,6 +212,9 @@ class AgentSpawnTests(unittest.TestCase):
     def test_tui_auto_start_is_observed_without_starting_another_turn(self):
         self.spawn_scenario(auto_start=True)
 
+    def test_tui_auto_start_is_observed_when_turn_appears_on_reread(self):
+        self.spawn_scenario(auto_start=True, delayed_turn=True)
+
     def test_rendered_local_draft_prevents_native_assignment(self):
         self.spawn_scenario(composer='draft')
 
@@ -231,7 +234,7 @@ class AgentSpawnTests(unittest.TestCase):
         self.spawn_scenario(resource_profile=True)
 
     def spawn_scenario(self, *, loss=None, check_environment=False, expire_at_task=False,
-                       check_history=False, isolated_profile=False, normalized_input=False, auto_start=False, composer=None, interrupted_admission=False, recipient_guard=None, resource_profile=False,budget=False,budget_stop=False,budget_delayed=False,budget_read_error=False,budget_queue_stop=False,budget_overrun=False):
+                       check_history=False, isolated_profile=False, normalized_input=False, auto_start=False, delayed_turn=False, composer=None, interrupted_admission=False, recipient_guard=None, resource_profile=False,budget=False,budget_stop=False,budget_delayed=False,budget_read_error=False,budget_queue_stop=False,budget_overrun=False):
         thread_id = '00000000-0000-7000-8000-000000000157'
         starts, tasks, windows = [], [], []
         turn_starts = []
@@ -256,6 +259,8 @@ class AgentSpawnTests(unittest.TestCase):
                 elif method == 'thread/loaded/list':
                     result = {'data': [thread_id] if state['loaded'] else [], 'nextCursor': None}
                 elif method == 'thread/read':
+                    if delayed_turn and state.pop('hide_turn_once', False):
+                        thread['turns'] = []
                     result = {'thread': thread}
                 elif method == 'thread/queue/add':
                     tasks.append(params)
@@ -264,6 +269,7 @@ class AgentSpawnTests(unittest.TestCase):
                         result['queuedSubmission']['input'] = [
                             dict(params['input'][0], text_elements=[])]
                     if auto_start:
+                        state['hide_turn_once'] = delayed_turn
                         state['turns'] = [dict(id='turn157', status='inProgress', items=[
                             dict(id='user157', type='userMessage', clientId=params['clientUserMessageId'],
                                  content=params['input'])])]
@@ -403,6 +409,12 @@ class AgentSpawnTests(unittest.TestCase):
                                 return
                             if normalized_input:
                                 self.assertEqual(json.loads(pending.getvalue())['state'], 'awaiting_preflight')
+                            if delayed_turn:
+                                receipt = json.loads(pending.getvalue())
+                                self.assertEqual(receipt['queue_id'], 'queue157')
+                                self.assertEqual(receipt['state'], 'awaiting_preflight')
+                                self.assertEqual(receipt['execution']['source'], 'native_turn')
+                                self.assertEqual(receipt['execution']['turn_id'], 'turn157')
                             if expire_at_task:
                                 self.assertEqual(json.loads(pending.getvalue())['state'], 'expired')
                                 with redirect_stdout(StringIO()):

@@ -403,6 +403,28 @@ class NativeDeliveryTests(unittest.TestCase):
             self.assertEqual(recovered['native_delivery']['evidence']['turn_id'],'turn-exact')
             self.assertEqual(recovered['native_delivery']['acknowledgment'],'not_observed')
 
+    def test_reconcile_reread_refuses_edited_text(self):
+        from codex_wake.native_delivery import native_evidence
+
+        thread_id = '01a1227e-a041-7b72-9c36-18349e7dd22c'
+        target = dict(thread_id=thread_id, endpoint='unix://', codex_cmd='must-not-run')
+        first_read = {'thread': {'id': thread_id, 'turns': []}}
+        second_read = {'thread': {'id': thread_id, 'turns': [
+            {'id': 'turn-edited', 'status': 'completed', 'items': [
+                {'id': 'message-edited', 'type': 'userMessage',
+                 'content': [{'type': 'text', 'text': 'Execute the edited task'}]},
+            ]},
+        ]}}
+        with patch('codex_wake.native_delivery.native_request', side_effect=[
+            {'data': []}, first_read, second_read,
+        ]) as request, patch('codex_wake.codex_runtime.time.sleep'):
+            evidence, reason = native_evidence(target, 'Execute the task')
+
+        self.assertIsNone(evidence)
+        self.assertEqual(reason, 'no_exact_native_evidence')
+        self.assertEqual([call.args[2] for call in request.call_args_list],
+                         ['thread/queue/list', 'thread/read', 'thread/read'])
+
     def test_explicit_missing_resume_uses_same_thread_without_opening_a_tab(self):
         thread='01a1227e-a041-7b72-9c36-18349e7dd22c'
         queue='01a12280-80ef-7772-a00a-c68bd32ecbba'
