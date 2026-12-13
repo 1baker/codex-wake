@@ -113,6 +113,26 @@ def spawn_command(args, root):
         if receipt['state'] == 'starting' and receipt['thread_id'] is None:
             receipt.update(state='uncertain', uncertain_effect='thread/start')
             save(path, receipt)
+        if receipt['state'] == 'blocked' and receipt.get('reason') == 'admissible_time_unavailable':
+            # The same refusal can be recorded after a thread, pane or delivery effect.
+            effect_fields = {'uncertain_effect', 'thread_name', 'native_start_error',
+                             'pane_id', 'window_id', 'attachment', 'submission_id',
+                             'queue_id', 'execution'}
+            if (receipt['thread_id'] is None and effect_fields.isdisjoint(receipt)
+                    and not any(event.get('effect') for event in receipt.get('history', []))):
+                from .native_clock import snapshot
+                bounds = snapshot().get('utc')
+                if bounds:
+                    if bounds['upper'] >= expiry:
+                        receipt.update(state='expired', reason='expiry_reached')
+                    else:
+                        receipt['state'] = 'prepared'
+                        receipt.pop('reason')
+                    save(path, receipt)
+            if receipt['state'] != 'prepared':
+                from .sessions_cli import emit
+                emit(receipt, args.as_json)
+                return 5
         if receipt['state'] == 'prepared':
             if binding and not intent.get('budget_inherited'):
                 from .lifecycle_supervision import supervision_ready
