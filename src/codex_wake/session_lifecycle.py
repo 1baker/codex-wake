@@ -194,8 +194,16 @@ def close_session(args, wake_root):
         raise WakeError('tab has multiple panes or changed identity; refusing tab close')
     work = pending_thread_work(row, wake_root, args.bus_root)
     pending, messages = work["pending"], work["messages"]
-    if not args.force and (row['runtime_state'] != 'idle' or pending or messages):
-        raise WakeError('tab has active/unknown work or pending wakes; explicit --force required')
+    if not args.force:
+        provider_status = row.get('provider_status')
+        quiescent = row['runtime_state'] == 'idle' or (
+            row['runtime_state'] == 'unknown'
+            and isinstance(provider_status, dict)
+            and provider_status.get('type') == 'systemError'
+            and row.get('active_flags') == []
+        )
+        if not quiescent or pending or messages:
+            raise WakeError('tab has active/unknown work or pending wakes; explicit --force required')
     if not revalidate_attachment(attachment):
         raise WakeError('attached process identity changed; refusing close')
     # Only a verified single-pane tab is eligible for this operation.
