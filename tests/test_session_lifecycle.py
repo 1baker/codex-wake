@@ -58,6 +58,58 @@ class SessionLifecycleTests(unittest.TestCase):
             self.assertEqual(run(['--wake-root', tmp, 'sessions', 'close', 'window:@3', '--json']), 4)
         self.assertIn('selector matches multiple panes', output.getvalue())
 
+    def test_quiescent_system_error_thread_closes_without_force(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import json
+
+        output = StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            row = {'thread_id': '01a123a8-5782-7d43-a214-55b293bbd65f', 'cwd': tmp,
+                   'runtime_state': 'unknown', 'provider_status': {'type': 'systemError'},
+                   'active_flags': [], 'attachments': [{'pane_id': '%4', 'window_id': '@3'}]}
+            with redirect_stdout(output), patch(
+                    'codex_wake.session_lifecycle.observe', return_value={'complete': True}), patch(
+                    'codex_wake.session_lifecycle.resolve', return_value=row), patch(
+                    'codex_wake.session_lifecycle.revalidate_attachment', return_value=True), patch(
+                    'codex_wake.supervisor.default_registry_dir', return_value=root/'registry'), patch(
+                    'codex_wake.session_lifecycle.tmux_command', return_value='%4') as command:
+                self.assertEqual(run(['--wake-root', tmp, 'sessions', 'close', 'window:@3']), 0)
+            command.assert_called_with(unittest.mock.ANY, 'kill-pane', '-t', '%4')
+
+        receipt = json.loads(output.getvalue())
+        self.assertEqual(receipt['action'], 'closed')
+        self.assertIs(receipt['forced'], False)
+
+    def test_ordinary_close_refuses_nonquiescent_threads(self):
+        from codex_wake.records import WakeError
+
+        cases = (
+            ('unknown provider status', 'unknown', None, [], False),
+            ('active flags', 'active', {'type': 'active'}, ['waitingOnApproval'], False),
+            ('unreadable systemError wake', 'unknown', {'type': 'systemError'}, [], True),
+        )
+        for label, state, status, flags, unreadable in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                if unreadable:
+                    pending = root/'pending'
+                    pending.mkdir()
+                    (pending/'damaged.json').write_text('{"target":"invalid","status":"pending","id":"damaged"}')
+                row = {'thread_id': '01a123a8-5782-7d43-a214-55b293bbd65f', 'cwd': tmp,
+                       'runtime_state': state, 'provider_status': status, 'active_flags': flags,
+                       'attachments': [{'pane_id': '%4', 'window_id': '@3'}]}
+                with patch(
+                        'codex_wake.session_lifecycle.observe', return_value={'complete': True}), patch(
+                        'codex_wake.session_lifecycle.resolve', return_value=row), patch(
+                        'codex_wake.session_lifecycle.revalidate_attachment', return_value=True), patch(
+                        'codex_wake.supervisor.default_registry_dir', return_value=root/'registry'), patch(
+                        'codex_wake.session_lifecycle.tmux_command', return_value='%4') as command:
+                    with self.assertRaisesRegex(WakeError, 'pending wakes'):
+                        run(['--wake-root', tmp, 'sessions', 'close', 'window:@3'])
+                self.assertFalse(any(call.args[1] == 'kill-pane' for call in command.call_args_list))
+
     def test_unreadable_pending_work_prevents_ordinary_close(self):
         from codex_wake.records import WakeError
         with tempfile.TemporaryDirectory() as tmp:
