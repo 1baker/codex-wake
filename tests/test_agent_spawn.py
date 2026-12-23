@@ -520,8 +520,22 @@ class AgentSpawnTests(unittest.TestCase):
                                 self.assertEqual(tasks, [])
                                 self.assertEqual(len(starts), 1)
                                 self.assertEqual(len(windows), 1)
-                                self.assertEqual(json.loads(pending.getvalue())['reason'],
-                                    'split_or_changed_tab' if recipient_guard == 'split' else 'exact_idle_owned_client_not_ready')
+                                held = json.loads(pending.getvalue())
+                                hold_reason = ('split_or_changed_tab' if recipient_guard == 'split'
+                                               else 'exact_idle_owned_client_not_ready')
+                                self.assertEqual(held['reason'], hold_reason)
+                                recipient_guard = None
+                                resumed = StringIO()
+                                with redirect_stdout(resumed):
+                                    self.assertEqual(run(argv), 5, resumed.getvalue())
+                                receipt = json.loads(resumed.getvalue())
+                                self.assertEqual(len(tasks), 1)
+                                self.assertIsNone(receipt.get('reason'))
+                                self.assertNotIn('reason', receipt)
+                                self.assertEqual(receipt['history'][:len(held['history'])], held['history'])
+                                later_events = receipt['history'][len(held['history']):]
+                                self.assertTrue(later_events)
+                                self.assertTrue(all(event['reason'] is None for event in later_events))
                                 return
                             if composer == 'draft':
                                 self.assertEqual(tasks, [], 'native idle must not overwrite a local draft')
@@ -600,6 +614,11 @@ class AgentSpawnTests(unittest.TestCase):
                                     self.assertEqual(actor['used'],70)
                                     self.assertEqual(len(tasks),1)
                                     return
+                            if loss:
+                                uncertain = json.loads(pending.getvalue())['history'][-1]
+                                self.assertEqual(uncertain['state'], 'uncertain')
+                                self.assertIsNotNone(uncertain['reason'])
+                                reconciled_state = 'ready' if loss == 'queue/add' else 'awaiting_preflight'
                             for _ in range(2):
                                 output = StringIO()
                                 with redirect_stdout(output):
@@ -608,6 +627,13 @@ class AgentSpawnTests(unittest.TestCase):
                                 self.assertEqual(receipt['state'], 'completed')
                                 self.assertEqual(receipt['thread_id'], thread_id)
                                 self.assertEqual(receipt['execution']['turn_id'], 'turn157')
+                                if loss:
+                                    history = receipt['history']
+                                    reconciled = history[history.index(uncertain) + 1]
+                                    self.assertEqual(reconciled['state'], reconciled_state)
+                                    self.assertIsNone(reconciled['effect'])
+                                    self.assertIsNone(reconciled['reason'])
+                                    self.assertNotIn('reason', receipt)
                                 if budget:
                                     view=receipt['objective_budget']
                                     self.assertEqual(view['tokens_used'],70)
