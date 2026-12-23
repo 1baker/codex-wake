@@ -238,6 +238,7 @@ def advance_spawn(path, receipt, profile):
             receipt.update(state='awaiting_preflight', pane_id=pane['pane_id'],
                            window_id=pane['window_id'])
             receipt.pop('uncertain_effect', None)
+            receipt.pop('reason', None)
             save(path, receipt)
         if receipt.get('uncertain_effect') in ('thread/queue/add', 'thread/queue/start'):
             evidence, reason = native_evidence(target, receipt['intent']['task'])
@@ -254,6 +255,7 @@ def advance_spawn(path, receipt, profile):
             else:
                 receipt['state'] = 'awaiting_preflight'
             receipt.pop('uncertain_effect', None)
+            receipt.pop('reason', None)
             save(path, receipt)
         if receipt['state'] == 'awaiting_preflight' and not receipt.get('pane_id'):
             if not before_effect(path, receipt):
@@ -337,6 +339,7 @@ def advance_spawn(path, receipt, profile):
                 return
             receipt.update(state='ready', attachment=attachments[0],
                            submission_id=receipt.get('submission_id') or str(uuid4()))
+            receipt.pop('reason', None)
             save(path, receipt)
         if receipt['state'] == 'ready':
             if not before_effect(path, receipt):
