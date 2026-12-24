@@ -278,7 +278,8 @@ def advance_spawn(path, receipt, profile):
                        'CODEX_WAKE_A2A_BUS_ROOT', 'CODEX_WAKE_SENDER_RECEIPT_AUTHORITY']
             home = ['CODEX_HOME=' + profile['codex_home']] if 'codex_home' in profile else []
             command = shlex.join(['env', *[part for name in removed for part in ('-u', name)], *home,
-                                  runtime.codex, 'resume', '--no-alt-screen', '-C',
+                                  runtime.codex, 'resume', '-c', 'check_for_update_on_startup=false',
+                                  '--no-alt-screen', '-C',
                                   str(Path(runtime.cwd).resolve()), receipt['thread_id'],
                                   '--remote', runtime.app_server])
             if replacement:

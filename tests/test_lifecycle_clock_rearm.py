@@ -4,6 +4,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
+import shlex
 import socket
 from tempfile import TemporaryDirectory
 import unittest
@@ -86,6 +87,19 @@ class SpawnClockRearmTests(unittest.TestCase):
         self.native.assert_not_called()
         self.tmux.assert_not_called()
         return receipt
+
+    def test_launch_command_skips_the_interactive_update_prompt(self):
+        self.clock.return_value = ADMISSIBLE
+        code, receipt = self.reconcile()
+        self.assertEqual((code, receipt['state']), (0, 'completed'))
+
+        launches = [call.args for call in self.tmux.call_args_list if call.args[1] == 'new-window']
+        self.assertEqual(len(launches), 1)
+        launch = shlex.split(launches[0][-1])
+        resume = launch.index('resume')
+        override = launch[launch.index('-c', resume + 1) + 1] if '-c' in launch[resume + 1:] else None
+        self.assertEqual(override, 'check_for_update_on_startup=false')
+        self.assertEqual(launch[-3:], ['fixture-thread', '--remote', launches[0][0].app_server])
 
     def test_admissible_clock_rearms_the_same_intent_once(self):
         refused = self.refuse()
