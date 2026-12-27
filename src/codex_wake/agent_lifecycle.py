@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import stat
+from time import monotonic, sleep
 from uuid import uuid4
 from pathlib import Path
 from types import SimpleNamespace
@@ -162,9 +163,7 @@ def spawn_command(args, root):
                 from .strict_runtime import ensure_execution
                 ensure_execution(root,receipt)
                 save(path,receipt)
-            from .native_clock import snapshot
-            observation = snapshot()
-            bounds = observation.get('utc')
+            bounds = _read_clock_bounds(retry=True)
             if not bounds or bounds['upper'] >= expiry:
                 receipt.update(state='expired' if bounds else 'blocked',
                                reason='expiry_reached' if bounds else 'admissible_time_unavailable')
@@ -258,7 +257,7 @@ def advance_spawn(path, receipt, profile):
             receipt.pop('reason', None)
             save(path, receipt)
         if receipt['state'] == 'awaiting_preflight' and not receipt.get('pane_id'):
-            if not before_effect(path, receipt):
+            if not before_effect(path, receipt, retry_clock=True):
                 return
             # Set an exact correlation name before the non-idempotent tab effect.
             name = receipt['intent']['name'] + '-' + receipt['fingerprint'][:12]
@@ -404,7 +403,25 @@ def advance_spawn(path, receipt, profile):
         save(path, receipt)
 
 
-def before_effect(path, receipt):
+def _read_clock_bounds(*, retry):
+    from .native_clock import snapshot
+
+    if not retry:
+        return snapshot().get('utc')
+
+    start = monotonic()
+    bounds = snapshot().get('utc')
+    for _ in range(2):
+        if bounds:
+            break
+        sleep(1)
+        if monotonic() - start >= 10:
+            break
+        bounds = snapshot().get('utc')
+    return bounds
+
+
+def before_effect(path, receipt, *, retry_clock=False):
     from .strict_runtime import guard_execution
     if not guard_execution(path.parent.parent,receipt):
         save(path,receipt)
@@ -427,9 +444,7 @@ def before_effect(path, receipt):
         if not admit_spawn(path.parent.parent,receipt,request):
             save(path,receipt)
             return False
-    from .native_clock import snapshot
-    observation = snapshot()
-    bounds = observation.get('utc')
+    bounds = _read_clock_bounds(retry=retry_clock)
     deadline=min(parse_timestamp(receipt['intent']['expires_at']).timestamp(),receipt.get('assignment_deadline',float('inf')))
     if not bounds or bounds['upper'] >= deadline:
         receipt.update(state='expired' if bounds else 'blocked',
